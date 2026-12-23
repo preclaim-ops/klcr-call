@@ -42,17 +42,19 @@ var HANDLE = '', BEGUN = false, MIC_ON = false, RECON = 0, WHY = '';
 /* SILENCE: the AI only speaks after it hears something, so the page counts his
    silences and tells the AI ("FE ne jawab nahi diya - 2/4"). After 4 the AI may
    end the call; after 6 the page ends it itself. */
-var SIL = 0, SIL_T = null, SIL_GAP = 10000;
+var SIL = 0, SIL_T = null, SIL_GAP = 12000, LAST_VOICE = 0;
 function silStop(){ if (SIL_T){ clearTimeout(SIL_T); SIL_T = null; } }
 function silArm(){
   silStop(); if (CLOSED || ENDING || !SETUP_OK) return;
   var wait = Math.max(0, (PLAY_T - (CTX_OUT ? CTX_OUT.currentTime : 0)) * 1000) + SIL_GAP;
   SIL_T = setTimeout(function(){
     if (CLOSED || ENDING || !WS || WS.readyState !== 1) return;
+    /* he is still talking (the microphone hears a voice): not a silence */
+    if (Date.now() - LAST_VOICE < SIL_GAP){ silArm(); return; }
     SIL++;
     if (SIL > 6){ WHY = 'no reply from FE (page)'; ENDING = true; finish(); return; }
-    sys('FE ne jawab nahi diya (' + Math.min(SIL, 4) + '/4)');
-    WS.send(JSON.stringify({ clientContent:{ turns:[{ role:'user', parts:[{ text:'(FE ne jawab nahi diya - ' + Math.min(SIL, 4) + '/4)' }] }], turnComplete:true } }));
+    sys('Jawab nahi aaya (' + Math.min(SIL, 4) + '/4)');
+    WS.send(JSON.stringify({ clientContent:{ turns:[{ role:'user', parts:[{ text:'(FE chup hai - ' + Math.min(SIL, 4) + '/4. Apna pichhla sawaal dobara poochho.)' }] }], turnComplete:true } }));
   }, wait);
 }
 
@@ -114,7 +116,8 @@ function connect(r){
   WS = new WebSocket(url);
   WS.onopen = function(){
     var s = { model:r.model, systemInstruction:r.setup.systemInstruction, tools:r.setup.tools, inputAudioTranscription:{}, outputAudioTranscription:{},
-              sessionResumption: HANDLE ? { handle:HANDLE } : {}, contextWindowCompression:{ slidingWindow:{} } };
+              sessionResumption: HANDLE ? { handle:HANDLE } : {}, contextWindowCompression:{ slidingWindow:{} },
+              realtimeInputConfig:{ automaticActivityDetection:{ endOfSpeechSensitivity:'END_SENSITIVITY_LOW', prefixPaddingMs:300, silenceDurationMs:2000 } } };
     if (SHAPE === 0) s.generationConfig = { responseModalities:['AUDIO'] };
     else if (SHAPE === 1) s.responseModalities = ['AUDIO'];
     else s = HANDLE ? { model:r.model, sessionResumption:{ handle:HANDLE } } : { model:r.model };      /* the token already carries the whole set-up */
@@ -159,6 +162,8 @@ function micOn(){
   PROC.onaudioprocess = function(e){
     if (!WS || WS.readyState !== 1 || !SETUP_OK) return;
     var d = e.inputBuffer.getChannelData(0), ratio = rate / 16000, n = Math.floor(d.length / ratio), out = new Int16Array(n);
+    var sum = 0; for (var q = 0; q < d.length; q += 4) sum += d[q] * d[q];
+    if (Math.sqrt(sum / (d.length / 4)) > 0.035){ LAST_VOICE = Date.now(); if (SIL) SIL = 0; }
     for (var i = 0; i < n; i++){ var v = d[Math.floor(i * ratio)]; v = Math.max(-1, Math.min(1, v)); out[i] = v < 0 ? v * 0x8000 : v * 0x7FFF; }
     var b = new Uint8Array(out.buffer), s = ''; for (var j = 0; j < b.length; j += 0x8000) s += String.fromCharCode.apply(null, b.subarray(j, j + 0x8000));
     WS.send(JSON.stringify({ realtimeInput:{ audio:{ data:btoa(s), mimeType:'audio/pcm;rate=16000' } } }));
