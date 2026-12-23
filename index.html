@@ -36,6 +36,25 @@ var CID = Q.get('call') || '', SIG = Q.get('k') || '', DEP = (Q.get('d') || '').
 var API = 'https://script.google.com/macros/s/' + DEP + '/exec';
 var WS = null, CTX_IN = null, CTX_OUT = null, MIC = null, PROC = null, SRC = null, PLAY_T = 0, PLAYING = [], T0 = 0, TIMER = null;
 var TR = [], CUR = { who:'', text:'', el:null }, ENDING = false, LEARNT = false, SUMMARY = '', SHAPE = 0, SETUP_OK = false, CLOSED = false;
+/* 23-12-2026: a long call. Google closes a voice session after about 10 minutes;
+   the page then joins again with the resumption handle and the talk goes on. */
+var HANDLE = '', BEGUN = false, MIC_ON = false, RECON = 0, WHY = '';
+/* SILENCE: the AI only speaks after it hears something, so the page counts his
+   silences and tells the AI ("FE ne jawab nahi diya - 2/4"). After 4 the AI may
+   end the call; after 6 the page ends it itself. */
+var SIL = 0, SIL_T = null, SIL_GAP = 10000;
+function silStop(){ if (SIL_T){ clearTimeout(SIL_T); SIL_T = null; } }
+function silArm(){
+  silStop(); if (CLOSED || ENDING || !SETUP_OK) return;
+  var wait = Math.max(0, (PLAY_T - (CTX_OUT ? CTX_OUT.currentTime : 0)) * 1000) + SIL_GAP;
+  SIL_T = setTimeout(function(){
+    if (CLOSED || ENDING || !WS || WS.readyState !== 1) return;
+    SIL++;
+    if (SIL > 6){ WHY = 'no reply from FE (page)'; ENDING = true; finish(); return; }
+    sys('FE ne jawab nahi diya (' + Math.min(SIL, 4) + '/4)');
+    WS.send(JSON.stringify({ clientContent:{ turns:[{ role:'user', parts:[{ text:'(FE ne jawab nahi diya - ' + Math.min(SIL, 4) + '/4)' }] }], turnComplete:true } }));
+  }, wait);
+}
 
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
@@ -43,7 +62,7 @@ var FN = { apiAiCallOpen:'open', apiAiCallStart:'start', apiAiCallTool:'tool', a
 function run(fn){
   var a = [].slice.call(arguments, 1), b = { aicall:1, fn:FN[fn], call:a[0], k:a[1] };
   if (fn === 'apiAiCallTool'){ b.name = a[2]; b.args = a[3]; }
-  if (fn === 'apiAiCallEnd'){ b.transcript = a[2]; b.summary = a[3]; b.learnt = a[4]; }
+  if (fn === 'apiAiCallEnd'){ b.transcript = a[2]; b.summary = a[3]; b.learnt = a[4]; b.why = a[5]; }
   if (!DEP) return Promise.reject(new Error('Link adhoora hai'));
   return fetch(API, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(b), redirect:'follow' })
     .then(function(r){ return r.json(); });
@@ -77,20 +96,28 @@ function answer(){
 }
 function start(){
   return run('apiAiCallStart', CID, SIG).then(function(r){
-    if (!r || !r.ok){ say(esc((r && r.msg) || 'Call shuru nahi ho saki.')); $('bar').style.display = 'none'; return; }
+    if (!r || !r.ok){ say(esc((r && r.msg) || 'Call shuru nahi ho saki.')); $('bar').style.display = 'none'; if (BEGUN){ WHY = WHY || 'could not rejoin'; finish(); } return; }
     $('cases').style.display = 'none';
     $('bar').innerHTML = '<button class="btn end" onclick="hangup(true)">&#10005; Call khatam karein</button>';
     connect(r);
   });
 }
+function rejoin(why){
+  if (CLOSED || ENDING) return;
+  if (RECON >= 6){ WHY = 'connection lost (' + why + ')'; sys('Call ka connection baar-baar toot raha hai.'); finish(); return; }
+  RECON++; SETUP_OK = false; sys('Connection dobara jod rahe hain\u2026');
+  try { WS && WS.close(); } catch(e){}
+  start();
+}
 function connect(r){
   var url = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=' + encodeURIComponent(r.token);
   WS = new WebSocket(url);
   WS.onopen = function(){
-    var s = { model:r.model, systemInstruction:r.setup.systemInstruction, tools:r.setup.tools, inputAudioTranscription:{}, outputAudioTranscription:{} };
+    var s = { model:r.model, systemInstruction:r.setup.systemInstruction, tools:r.setup.tools, inputAudioTranscription:{}, outputAudioTranscription:{},
+              sessionResumption: HANDLE ? { handle:HANDLE } : {}, contextWindowCompression:{ slidingWindow:{} } };
     if (SHAPE === 0) s.generationConfig = { responseModalities:['AUDIO'] };
     else if (SHAPE === 1) s.responseModalities = ['AUDIO'];
-    else s = { model:r.model };      /* the token already carries the whole set-up */
+    else s = HANDLE ? { model:r.model, sessionResumption:{ handle:HANDLE } } : { model:r.model };      /* the token already carries the whole set-up */
     WS.send(JSON.stringify({ setup:s }));
   };
   WS.onmessage = function(ev){
@@ -98,28 +125,32 @@ function connect(r){
     ev.data.text().then(onMsg);
   };
   WS.onclose = function(ev){
-    if (!SETUP_OK && !ENDING && SHAPE < 2){ SHAPE++; sys('Dobara jod rahe hain…'); start(); return; }
-    if (!ENDING){ sys('Call kat gayi (' + ev.code + (ev.reason ? ' ' + ev.reason : '') + ').'); finish(); }
+    if (CLOSED || ENDING) return;
+    if (!SETUP_OK && !BEGUN && SHAPE < 2){ SHAPE++; sys('Dobara jod rahe hain…'); start(); return; }
+    /* never end the call because the line dropped: join again */
+    rejoin(ev.code + (ev.reason ? ' ' + ev.reason : ''));
   };
 }
 function onMsg(txt){
   var m; try { m = JSON.parse(txt); } catch(e){ return; }
-  if (m.setupComplete){ SETUP_OK = true; begin(); return; }
+  if (m.setupComplete){ SETUP_OK = true; if (BEGUN){ RECON = 0; sys('Jud gaye \u2014 baat jaari'); } else begin(); return; }
+  if (m.sessionResumptionUpdate && m.sessionResumptionUpdate.resumable && m.sessionResumptionUpdate.newHandle) HANDLE = m.sessionResumptionUpdate.newHandle;
+  if (m.goAway){ setTimeout(function(){ rejoin('goAway'); }, 500); return; }
   if (m.toolCall) return onTools(m.toolCall.functionCalls || []);
   var sc = m.serverContent; if (!sc) return;
   if (sc.interrupted) stopPlay();
-  if (sc.inputTranscription && sc.inputTranscription.text) add('fe', sc.inputTranscription.text);
+  if (sc.inputTranscription && sc.inputTranscription.text){ add('fe', sc.inputTranscription.text); SIL = 0; silStop(); }
   if (sc.outputTranscription && sc.outputTranscription.text) add('ai', sc.outputTranscription.text);
-  if (sc.modelTurn && sc.modelTurn.parts) sc.modelTurn.parts.forEach(function(p){
+  if (sc.modelTurn && sc.modelTurn.parts){ silStop(); } if (sc.modelTurn && sc.modelTurn.parts) sc.modelTurn.parts.forEach(function(p){
     if (p.inlineData && p.inlineData.data && /audio/.test(p.inlineData.mimeType || 'audio')) play(p.inlineData.data);
   });
-  if (sc.turnComplete){ CUR = { who:'', text:'', el:null }; if (ENDING) setTimeout(finish, Math.max(800, (PLAY_T - CTX_OUT.currentTime) * 1000 + 600)); }
+  if (sc.turnComplete){ CUR = { who:'', text:'', el:null }; if (!ENDING) silArm(); if (ENDING) setTimeout(finish, Math.max(800, (PLAY_T - CTX_OUT.currentTime) * 1000 + 600)); }
 }
 function begin(){
-  T0 = Date.now();
+  BEGUN = true; T0 = Date.now();
   TIMER = setInterval(function(){ var s = Math.floor((Date.now() - T0) / 1000); $('sub').textContent = 'AI call · ' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }, 1000);
   WS.send(JSON.stringify({ clientContent:{ turns:[{ role:'user', parts:[{ text:'(Call connected. Start now: greet him and explain the first case.)' }] }], turnComplete:true } }));
-  micOn();
+  if (!MIC_ON){ MIC_ON = true; micOn(); }
 }
 function micOn(){
   SRC = CTX_IN.createMediaStreamSource(MIC);
@@ -157,8 +188,12 @@ function sys(t){ var d = document.createElement('div'); d.className = 'sys'; d.t
 function onTools(calls){
   Promise.all(calls.map(function(fc){
     if (fc.name === 'add_learning') LEARNT = true;
-    if (fc.name === 'end_call'){ ENDING = true; SUMMARY = (fc.args && fc.args.summary_en) || ''; }
+    /* "no reply" is believed only if the page really counted 4 silences */
+    if (fc.name === 'end_call' && fc.args && fc.args.how === 'no_reply' && SIL < 4)
+      return Promise.resolve({ id:fc.id, name:fc.name, response:{ result:{ ok:false, msg:'He has NOT been silent 4 times. Do not end the call. Continue.' } } });
     return run('apiAiCallTool', CID, SIG, fc.name, fc.args || {}).then(function(r){
+      /* the AI may hang up only when the office says every case is settled */
+      if (fc.name === 'end_call' && r && r.ok){ ENDING = true; silStop(); WHY = (fc.args && fc.args.how === 'no_reply') ? 'no reply from FE (4 times)' : 'FE agreed to end (all cases firm)'; SUMMARY = (fc.args && fc.args.summary_en) || ''; }
       if (fc.name === 'save_case' && r && r.ok) sys('✔ Case ' + (fc.args && fc.args.krn) + ' office mein save hua');
       return { id:fc.id, name:fc.name, response:{ result:r } };
     }).catch(function(e){ return { id:fc.id, name:fc.name, response:{ error:String(e && e.message || e) } }; });
@@ -167,16 +202,16 @@ function onTools(calls){
     if (ENDING) setTimeout(function(){ if (!CLOSED) finish(); }, 12000);
   });
 }
-function hangup(){ ENDING = true; finish(); }
+function hangup(){ ENDING = true; WHY = 'FE pressed end'; finish(); }
 function finish(){
-  if (CLOSED) return; CLOSED = true;
+  if (CLOSED) return; CLOSED = true; silStop();
   clearInterval(TIMER);
   try { PROC && PROC.disconnect(); SRC && SRC.disconnect(); } catch(e){}
   try { MIC && MIC.getTracks().forEach(function(t){ t.stop(); }); } catch(e){}
   try { WS && WS.close(); } catch(e){}
   var text = TR.map(function(x){ return (x.who === 'ai' ? 'AI: ' : 'FE: ') + x.text.trim(); }).join('\n');
   $('bar').style.display = 'none';
-  run('apiAiCallEnd', CID, SIG, text, SUMMARY, LEARNT).then(function(){
+  run('apiAiCallEnd', CID, SIG, text, SUMMARY, LEARNT, WHY || 'page closed').then(function(){
     say('Call khatam. Dhanyavaad! Jo baat hui woh office mein save ho gayi hai.', 'ok');
   }).catch(function(){ say('Call khatam. (Save mein dikkat — office ko bata diya jaayega.)'); });
 }
