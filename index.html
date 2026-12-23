@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>KLCR AI call</title><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:Inter,'Segoe UI',Arial,sans-serif;background:linear-gradient(180deg,#14223B,#0B1220);color:#fff;min-height:100vh}
+.wrap{max-width:480px;margin:0 auto;padding:18px 16px 120px}
+.av{width:96px;height:96px;border-radius:50%;margin:22px auto 8px;background:radial-gradient(circle at 30% 30%,#2F9E6A,#0B7A5A);display:flex;align-items:center;justify-content:center;font-size:40px;box-shadow:0 0 0 10px rgba(18,147,107,.18),0 0 0 22px rgba(18,147,107,.08)}
+.av.talk{animation:pulse 1.2s infinite}@keyframes pulse{50%{box-shadow:0 0 0 16px rgba(18,147,107,.28),0 0 0 32px rgba(18,147,107,.1)}}
+.ring .av{animation:shake .6s infinite}@keyframes shake{25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
+h1{text-align:center;font-size:20px;margin:6px 0 2px}.sub{text-align:center;font-size:13px;opacity:.75;margin-bottom:14px}
+.case{background:#1E3352;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13.5px;line-height:1.45}
+.case b{font-size:14px}.chip{display:inline-block;background:rgba(255,255,255,.12);border-radius:999px;padding:0 8px;font-size:11.5px;margin-left:4px}
+.bub{font-size:13.5px;line-height:1.45;padding:8px 11px;border-radius:12px;margin:7px 0;max-width:88%;white-space:pre-wrap}
+.ai{background:#1E3352}.fe{background:#E7F7EE;color:#0F1E33;margin-left:auto}
+.sys{font-size:12px;opacity:.7;text-align:center;margin:8px 0}
+.bar{position:fixed;left:0;right:0;bottom:0;padding:14px 16px 22px;background:rgba(11,18,32,.94);display:flex;justify-content:center;gap:16px}
+.btn{border:0;border-radius:14px;font-weight:800;font-size:17px;padding:16px 22px;color:#fff;cursor:pointer}
+.ans{background:#147A3F;width:100%;max-width:440px}.end{background:#DC2626;width:100%;max-width:440px}
+.err{background:#7F1D1D;border-radius:12px;padding:12px;margin-top:14px;font-size:14px;line-height:1.5}
+.ok{background:#14532D;border-radius:12px;padding:12px;margin-top:14px;font-size:14px;line-height:1.5}
+#log{margin-top:8px}
+</style></head><body>
+<div class="wrap" id="wrap">
+  <div class="av" id="av">&#129302;</div>
+  <h1>KLCR Assistant</h1>
+  <div class="sub" id="sub">Call jud rahi hai…</div>
+  <div id="cases"></div>
+  <div id="log"></div>
+  <div id="msg"></div>
+</div>
+<div class="bar" id="bar" style="display:none"><button class="btn ans" id="btnAns" onclick="answer()">&#128222; Answer</button></div>
+<script>
+/* KLCR AI call — hosted on GitHub Pages, because a Google Apps Script page may not use
+   the microphone. Everything about the case comes from the KLCR app (doPost). */
+var Q = new URLSearchParams(location.search);
+var CID = Q.get('call') || '', SIG = Q.get('k') || '', DEP = (Q.get('d') || '').replace(/[^A-Za-z0-9_-]/g, '');
+var API = 'https://script.google.com/macros/s/' + DEP + '/exec';
+var WS = null, CTX_IN = null, CTX_OUT = null, MIC = null, PROC = null, SRC = null, PLAY_T = 0, PLAYING = [], T0 = 0, TIMER = null;
+var TR = [], CUR = { who:'', text:'', el:null }, ENDING = false, LEARNT = false, SUMMARY = '', SHAPE = 0, SETUP_OK = false, CLOSED = false;
+
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s == null ? '' : s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+var FN = { apiAiCallOpen:'open', apiAiCallStart:'start', apiAiCallTool:'tool', apiAiCallEnd:'end' };
+function run(fn){
+  var a = [].slice.call(arguments, 1), b = { aicall:1, fn:FN[fn], call:a[0], k:a[1] };
+  if (fn === 'apiAiCallTool'){ b.name = a[2]; b.args = a[3]; }
+  if (fn === 'apiAiCallEnd'){ b.transcript = a[2]; b.summary = a[3]; b.learnt = a[4]; }
+  if (!DEP) return Promise.reject(new Error('Link adhoora hai'));
+  return fetch(API, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify(b), redirect:'follow' })
+    .then(function(r){ return r.json(); });
+}
+function say(html, cls){ $('msg').innerHTML = '<div class="' + (cls || 'err') + '">' + html + '</div>'; }
+
+run('apiAiCallOpen', CID, SIG).then(function(r){
+  if (!r || !r.ok){ $('sub').textContent = ''; say(esc((r && r.msg) || 'Call link galat hai.'), 'ok'); return; }
+  document.body.className = 'ring';
+  $('sub').textContent = r.fe + ' ji — ' + r.cases.length + ' case par baat karni hai';
+  $('cases').innerHTML = r.cases.map(function(c){
+    return '<div class="case"><b>' + esc(c.la) + '</b><span class="chip">' + esc(c.insurer + ' ' + c.type) + '</span><br>' +
+      esc(c.city) + ' · ' + c.days + ' din · ' + (c.rule === 'appointment' ? 'appointment baaki' : 'visit baaki') + '</div>';
+  }).join('');
+  $('bar').style.display = '';
+}).catch(function(e){ say('Network dikkat: ' + esc(e && e.message || e)); });
+
+function answer(){
+  $('btnAns').disabled = true; $('btnAns').textContent = 'Jod rahe hain…';
+  document.body.className = '';
+  try {
+    CTX_IN = new (window.AudioContext || window.webkitAudioContext)();
+    CTX_OUT = new (window.AudioContext || window.webkitAudioContext)({ sampleRate:24000 });
+  } catch(e){ CTX_OUT = CTX_OUT || CTX_IN; }
+  navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true } }).then(function(st){
+    MIC = st; return start();
+  }).catch(function(e){
+    say('Microphone ki permission chahiye. Browser mein "Allow" dabaiye aur phir Answer dabaiye.<br><small>' + esc(e && e.message || e) + '</small>');
+    $('btnAns').disabled = false; $('btnAns').textContent = '📞 Answer';
+  });
+}
+function start(){
+  return run('apiAiCallStart', CID, SIG).then(function(r){
+    if (!r || !r.ok){ say(esc((r && r.msg) || 'Call shuru nahi ho saki.')); $('bar').style.display = 'none'; return; }
+    $('cases').style.display = 'none';
+    $('bar').innerHTML = '<button class="btn end" onclick="hangup(true)">&#10005; Call khatam karein</button>';
+    connect(r);
+  });
+}
+function connect(r){
+  var url = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained?access_token=' + encodeURIComponent(r.token);
+  WS = new WebSocket(url);
+  WS.onopen = function(){
+    var s = { model:r.model, systemInstruction:r.setup.systemInstruction, tools:r.setup.tools, inputAudioTranscription:{}, outputAudioTranscription:{} };
+    if (SHAPE === 0) s.generationConfig = { responseModalities:['AUDIO'] };
+    else if (SHAPE === 1) s.responseModalities = ['AUDIO'];
+    else s = { model:r.model };      /* the token already carries the whole set-up */
+    WS.send(JSON.stringify({ setup:s }));
+  };
+  WS.onmessage = function(ev){
+    if (typeof ev.data === 'string') return onMsg(ev.data);
+    ev.data.text().then(onMsg);
+  };
+  WS.onclose = function(ev){
+    if (!SETUP_OK && !ENDING && SHAPE < 2){ SHAPE++; sys('Dobara jod rahe hain…'); start(); return; }
+    if (!ENDING){ sys('Call kat gayi (' + ev.code + (ev.reason ? ' ' + ev.reason : '') + ').'); finish(); }
+  };
+}
+function onMsg(txt){
+  var m; try { m = JSON.parse(txt); } catch(e){ return; }
+  if (m.setupComplete){ SETUP_OK = true; begin(); return; }
+  if (m.toolCall) return onTools(m.toolCall.functionCalls || []);
+  var sc = m.serverContent; if (!sc) return;
+  if (sc.interrupted) stopPlay();
+  if (sc.inputTranscription && sc.inputTranscription.text) add('fe', sc.inputTranscription.text);
+  if (sc.outputTranscription && sc.outputTranscription.text) add('ai', sc.outputTranscription.text);
+  if (sc.modelTurn && sc.modelTurn.parts) sc.modelTurn.parts.forEach(function(p){
+    if (p.inlineData && p.inlineData.data && /audio/.test(p.inlineData.mimeType || 'audio')) play(p.inlineData.data);
+  });
+  if (sc.turnComplete){ CUR = { who:'', text:'', el:null }; if (ENDING) setTimeout(finish, Math.max(800, (PLAY_T - CTX_OUT.currentTime) * 1000 + 600)); }
+}
+function begin(){
+  T0 = Date.now();
+  TIMER = setInterval(function(){ var s = Math.floor((Date.now() - T0) / 1000); $('sub').textContent = 'AI call · ' + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }, 1000);
+  WS.send(JSON.stringify({ clientContent:{ turns:[{ role:'user', parts:[{ text:'(Call connected. Start now: greet him and explain the first case.)' }] }], turnComplete:true } }));
+  micOn();
+}
+function micOn(){
+  SRC = CTX_IN.createMediaStreamSource(MIC);
+  PROC = CTX_IN.createScriptProcessor(4096, 1, 1);
+  var rate = CTX_IN.sampleRate;
+  PROC.onaudioprocess = function(e){
+    if (!WS || WS.readyState !== 1 || !SETUP_OK) return;
+    var d = e.inputBuffer.getChannelData(0), ratio = rate / 16000, n = Math.floor(d.length / ratio), out = new Int16Array(n);
+    for (var i = 0; i < n; i++){ var v = d[Math.floor(i * ratio)]; v = Math.max(-1, Math.min(1, v)); out[i] = v < 0 ? v * 0x8000 : v * 0x7FFF; }
+    var b = new Uint8Array(out.buffer), s = ''; for (var j = 0; j < b.length; j += 0x8000) s += String.fromCharCode.apply(null, b.subarray(j, j + 0x8000));
+    WS.send(JSON.stringify({ realtimeInput:{ audio:{ data:btoa(s), mimeType:'audio/pcm;rate=16000' } } }));
+  };
+  SRC.connect(PROC); PROC.connect(CTX_IN.destination);
+}
+function play(b64){
+  var bin = atob(b64), len = bin.length / 2, f = new Float32Array(len);
+  for (var i = 0; i < len; i++){ var x = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8); if (x >= 32768) x -= 65536; f[i] = x / 32768; }
+  var buf = CTX_OUT.createBuffer(1, len, 24000); buf.copyToChannel ? buf.copyToChannel(f, 0) : buf.getChannelData(0).set(f);
+  var s = CTX_OUT.createBufferSource(); s.buffer = buf; s.connect(CTX_OUT.destination);
+  var t = Math.max(CTX_OUT.currentTime + 0.03, PLAY_T); s.start(t); PLAY_T = t + buf.duration;
+  PLAYING.push(s); s.onended = function(){ PLAYING = PLAYING.filter(function(z){ return z !== s; }); if (!PLAYING.length) $('av').className = 'av'; };
+  $('av').className = 'av talk';
+}
+function stopPlay(){ PLAYING.forEach(function(s){ try { s.stop(); } catch(e){} }); PLAYING = []; PLAY_T = 0; $('av').className = 'av'; }
+function add(who, t){
+  if (CUR.who !== who || !CUR.el){
+    CUR = { who:who, text:'', el:document.createElement('div') };
+    CUR.el.className = 'bub ' + who; $('log').appendChild(CUR.el);
+    TR.push({ who:who, text:'' });
+  }
+  CUR.text += t; CUR.el.textContent = CUR.text; TR[TR.length - 1].text = CUR.text;
+  window.scrollTo(0, document.body.scrollHeight);
+}
+function sys(t){ var d = document.createElement('div'); d.className = 'sys'; d.textContent = t; $('log').appendChild(d); }
+function onTools(calls){
+  Promise.all(calls.map(function(fc){
+    if (fc.name === 'add_learning') LEARNT = true;
+    if (fc.name === 'end_call'){ ENDING = true; SUMMARY = (fc.args && fc.args.summary_en) || ''; }
+    return run('apiAiCallTool', CID, SIG, fc.name, fc.args || {}).then(function(r){
+      if (fc.name === 'save_case' && r && r.ok) sys('✔ Case ' + (fc.args && fc.args.krn) + ' office mein save hua');
+      return { id:fc.id, name:fc.name, response:{ result:r } };
+    }).catch(function(e){ return { id:fc.id, name:fc.name, response:{ error:String(e && e.message || e) } }; });
+  })).then(function(rs){
+    if (WS && WS.readyState === 1) WS.send(JSON.stringify({ toolResponse:{ functionResponses:rs } }));
+    if (ENDING) setTimeout(function(){ if (!CLOSED) finish(); }, 12000);
+  });
+}
+function hangup(){ ENDING = true; finish(); }
+function finish(){
+  if (CLOSED) return; CLOSED = true;
+  clearInterval(TIMER);
+  try { PROC && PROC.disconnect(); SRC && SRC.disconnect(); } catch(e){}
+  try { MIC && MIC.getTracks().forEach(function(t){ t.stop(); }); } catch(e){}
+  try { WS && WS.close(); } catch(e){}
+  var text = TR.map(function(x){ return (x.who === 'ai' ? 'AI: ' : 'FE: ') + x.text.trim(); }).join('\n');
+  $('bar').style.display = 'none';
+  run('apiAiCallEnd', CID, SIG, text, SUMMARY, LEARNT).then(function(){
+    say('Call khatam. Dhanyavaad! Jo baat hui woh office mein save ho gayi hai.', 'ok');
+  }).catch(function(){ say('Call khatam. (Save mein dikkat — office ko bata diya jaayega.)'); });
+}
+</script>
+</body></html>
